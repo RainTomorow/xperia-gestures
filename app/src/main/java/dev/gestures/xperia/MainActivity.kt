@@ -1,6 +1,12 @@
 package dev.gestures.xperia
 
 import android.app.Activity
+import android.content.ClipData
+import android.content.ClipboardManager
+import android.hardware.Sensor
+import android.hardware.SensorManager
+import android.os.Build
+import android.widget.Toast
 import android.content.Intent
 import android.graphics.Typeface
 import android.net.Uri
@@ -62,6 +68,9 @@ class MainActivity : Activity() {
             )
         })
 
+        root.addView(header("Phone sensors"))
+        root.addView(button("List phone sensors (copies to clipboard)") { showSensors() })
+
         root.addView(header("Diagnostics"))
         root.addView(switch("Log every shake peak (for tuning)", Prefs.VERBOSE, false))
         val row = LinearLayout(this)
@@ -98,6 +107,26 @@ class MainActivity : Activity() {
             append("Battery unrestricted: ").append(if (batteryOk) "yes ✓" else "no ✗ (may get killed)")
         }
         log.text = Diag.dump()
+    }
+
+    /** One-shot: runs only when tapped, nothing stays registered. */
+    private fun showSensors() {
+        val sm = getSystemService(SensorManager::class.java)
+        val modes = arrayOf("continuous", "on-change", "one-shot", "special")
+        val text = buildString {
+            append("${Build.MANUFACTURER} ${Build.MODEL}, Android ${Build.VERSION.RELEASE}\n")
+            for (s in sm.getSensorList(Sensor.TYPE_ALL).sortedBy { it.type }) {
+                append("${s.type} ${s.stringType}\n")
+                append("  ${s.name} | ${s.vendor}\n")
+                append("  wake=${s.isWakeUpSensor} mode=${modes.getOrElse(s.reportingMode) { "?" }}")
+                append(" fifo=${s.fifoMaxEventCount}/${s.fifoReservedEventCount}")
+                append(" rate=${s.minDelay}..${s.maxDelay}µs power=${s.power}mA\n")
+            }
+        }
+        log.text = text
+        getSystemService(ClipboardManager::class.java)
+            .setPrimaryClip(ClipData.newPlainText("sensors", text))
+        Toast.makeText(this, "Sensor list copied", Toast.LENGTH_SHORT).show()
     }
 
     private fun header(t: String) = TextView(this).apply {
