@@ -15,7 +15,7 @@ object Prefs {
 
     fun get(c: Context): SharedPreferences = c.getSharedPreferences("cfg", Context.MODE_PRIVATE)
     fun shake(c: Context) = get(c).getBoolean(SHAKE, true)
-    fun threshold(c: Context) = get(c).getInt(THRESHOLD, 22)
+    fun threshold(c: Context) = get(c).getInt(THRESHOLD, 18)
     fun verbose(c: Context) = get(c).getBoolean(VERBOSE, false)
 }
 

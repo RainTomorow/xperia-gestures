@@ -12,25 +12,56 @@ import android.content.IntentFilter
 import android.content.SharedPreferences
 import android.content.pm.ServiceInfo
 import android.hardware.Sensor
+import android.hardware.SensorEvent
+import android.hardware.SensorEventListener
 import android.hardware.SensorManager
+import android.hardware.TriggerEvent
+import android.hardware.TriggerEventListener
 import android.os.Build
 import android.os.IBinder
 import android.os.PowerManager
 
 /**
  * The always-on part. Everything is event-driven: no timers, no polling, no wakelocks.
- *  - Screen on:  accelerometer at 50 Hz, delivered in small batches (low latency).
- *  - Screen off: wake-up accelerometer, batched in the sensor hub; the CPU wakes ~once a second
- *                for a few ms to look at the batch, then sleeps again.
+ *
+ *  - Screen on:  normal accelerometer (the CPU is awake anyway), small batches.
+ *  - Screen off, phone STILL (table, pocket while sitting, night): accelerometer is OFF.
+ *                Only the sensor hub's own one-shot detectors are armed (pick-up, tilt,
+ *                motion). These cost ~0.001–0.025 mA and wake the CPU zero times until the
+ *                phone is actually moved.
+ *  - Screen off, phone MOVING: wake-up accelerometer batched in the sensor hub; the CPU
+ *                looks at the batch about once a second. As soon as the hub's stationary
+ *                detector says the phone is still again, back to STILL.
  */
 class GestureService : Service() {
     private lateinit var sm: SensorManager
-    private var accel: Sensor? = null
+    private var accelOn: Sensor? = null       // screen on: normal accelerometer
+    private var accelOff: Sensor? = null      // screen off: wake-up accelerometer
+    private var stationary: Sensor? = null    // one-shot: "phone became still"
+    private val movers = ArrayList<Sensor>()  // one-shot: "phone is being moved/picked up"
+    private var tilt: Sensor? = null          // wake-up tilt detector (event-based)
     private var torch: Torch? = null
     private var screenOn = true
-    private var listening = false
 
     private val detector = ShakeDetector { onShake() }
+
+    private val becameStill = object : TriggerEventListener() {
+        override fun onTrigger(event: TriggerEvent?) {
+            if (!screenOn && Prefs.shake(this@GestureService)) enterStill()
+        }
+    }
+    private val becameMoving = object : TriggerEventListener() {
+        override fun onTrigger(event: TriggerEvent?) {
+            if (!screenOn && Prefs.shake(this@GestureService)) enterMoving()
+        }
+    }
+    private val tiltListener = object : SensorEventListener {
+        override fun onSensorChanged(event: SensorEvent?) {
+            if (!screenOn && Prefs.shake(this@GestureService)) enterMoving()
+        }
+
+        override fun onAccuracyChanged(sensor: Sensor?, accuracy: Int) {}
+    }
 
     private val prefsListener = SharedPreferences.OnSharedPreferenceChangeListener { _, _ -> apply() }
 
@@ -47,11 +78,7 @@ class GestureService : Service() {
         running = true
 
         sm = getSystemService(SensorManager::class.java)
-        accel = sm.getDefaultSensor(Sensor.TYPE_ACCELEROMETER, true)
-            ?: sm.getDefaultSensor(Sensor.TYPE_ACCELEROMETER)
-        accel.let {
-            Diag.log("service: accel=${it?.name} wakeUp=${it?.isWakeUpSensor} fifo=${it?.fifoMaxEventCount}")
-        }
+        pickSensors()
 
         torch = Torch(this)
         screenOn = getSystemService(PowerManager::class.java).isInteractive
@@ -69,21 +96,67 @@ class GestureService : Service() {
         Diag.log("service: started")
     }
 
+    private fun pickSensors() {
+        val all = sm.getSensorList(Sensor.TYPE_ALL)
+        accelOn = sm.getDefaultSensor(Sensor.TYPE_ACCELEROMETER)
+        // Android has no standard wake-up accelerometer; Sony ships one as a vendor sensor.
+        accelOff = sm.getDefaultSensor(Sensor.TYPE_ACCELEROMETER, true)
+            ?: all.firstOrNull {
+                it.isWakeUpSensor && it.reportingMode == Sensor.REPORTING_MODE_CONTINUOUS &&
+                    it.stringType.lowercase().endsWith("accelerometer")
+            }
+            ?: accelOn
+        stationary = all.firstOrNull { it.type == Sensor.TYPE_STATIONARY_DETECT && it.isWakeUpSensor }
+        all.filterTo(movers) {
+            it.isWakeUpSensor && it.reportingMode == Sensor.REPORTING_MODE_ONE_SHOT &&
+                (it.type == Sensor.TYPE_MOTION_DETECT || it.type == TYPE_PICK_UP_GESTURE ||
+                    it.stringType.lowercase().contains("pickup"))
+        }
+        tilt = all.firstOrNull { it.type == TYPE_TILT_DETECTOR && it.isWakeUpSensor }
+        Diag.log(
+            "service: screen-off accel=${accelOff?.name} (wake=${accelOff?.isWakeUpSensor}), " +
+                "still=${stationary != null}, movers=${movers.size}, tilt=${tilt != null}"
+        )
+    }
+
     /** (Re)configure everything for the current screen state and settings. */
     private fun apply() {
         detector.threshold = Prefs.threshold(this).toFloat()
         detector.verbose = Prefs.verbose(this)
+        stopSensors()
+        if (Prefs.shake(this)) {
+            if (screenOn) startAccel(accelOn, 100_000) else enterMoving()
+        }
+    }
 
-        if (listening) {
-            sm.unregisterListener(detector)
-            listening = false
-        }
-        val a = accel
-        if (Prefs.shake(this) && a != null) {
-            detector.reset()
-            val latencyUs = if (screenOn) 100_000 else 1_000_000
-            listening = sm.registerListener(detector, a, 20_000, latencyUs)
-        }
+    private fun enterMoving() {
+        stopSensors()
+        startAccel(accelOff, 1_000_000)
+        // Only go back to sleep if the hub can tell us when the phone is still,
+        // and something can wake us up again afterwards.
+        val s = stationary
+        if (s != null && (movers.isNotEmpty() || tilt != null)) sm.requestTriggerSensor(becameStill, s)
+        if (detector.verbose) Diag.log("motion: moving → accelerometer on")
+    }
+
+    private fun enterStill() {
+        stopSensors()
+        for (m in movers) sm.requestTriggerSensor(becameMoving, m)
+        tilt?.let { sm.registerListener(tiltListener, it, SensorManager.SENSOR_DELAY_NORMAL) }
+        if (detector.verbose) Diag.log("motion: still → accelerometer off")
+    }
+
+    private fun startAccel(s: Sensor?, latencyUs: Int) {
+        if (s == null) return
+        detector.reset()
+        sm.registerListener(detector, s, 20_000, latencyUs)
+    }
+
+    private fun stopSensors() {
+        sm.unregisterListener(detector)
+        sm.unregisterListener(tiltListener)
+        stationary?.let { sm.cancelTriggerSensor(becameStill, it) }
+        for (m in movers) sm.cancelTriggerSensor(becameMoving, m)
     }
 
     private fun onShake() {
@@ -131,7 +204,7 @@ class GestureService : Service() {
             unregisterReceiver(screenReceiver)
         } catch (_: Exception) {
         }
-        if (listening) sm.unregisterListener(detector)
+        stopSensors()
         torch?.release()
         Diag.log("service: stopped")
         super.onDestroy()
@@ -141,6 +214,9 @@ class GestureService : Service() {
 
     companion object {
         const val CHANNEL = "svc"
+        // Hidden (@hide) Android sensor types that this phone exposes.
+        const val TYPE_TILT_DETECTOR = 22
+        const val TYPE_PICK_UP_GESTURE = 25
         const val ACTION_TOGGLE_TORCH = "dev.gestures.xperia.TOGGLE_TORCH"
 
         @Volatile
