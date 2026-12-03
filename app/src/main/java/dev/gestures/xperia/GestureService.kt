@@ -30,7 +30,7 @@ import android.os.PowerManager
  *                motion). These cost ~0.001–0.025 mA and wake the CPU zero times until the
  *                phone is actually moved.
  *  - Screen off, phone MOVING: wake-up accelerometer batched in the sensor hub; the CPU
- *                looks at the batch about once a second. As soon as the hub's stationary
+ *                looks at the batch about twice a second. As soon as the hub's stationary
  *                detector says the phone is still again, back to STILL.
  */
 class GestureService : Service() {
@@ -132,10 +132,10 @@ class GestureService : Service() {
 
     private fun enterMoving() {
         stopSensors()
-        if (!startAccel(accelOff, 1_000_000)) {
+        if (!startAccel(accelOff, 500_000)) {
             // Vendor wake-up accelerometer refused: fall back to the normal one.
             accelOff = accelOn
-            startAccel(accelOn, 1_000_000)
+            startAccel(accelOn, 500_000)
         }
         // Only go back to sleep if the hub can tell us when the phone is still,
         // and something can wake us up again afterwards.

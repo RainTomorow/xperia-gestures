@@ -10,13 +10,13 @@ import java.util.Locale
 
 object Prefs {
     const val SHAKE = "shake"
-    const val THRESHOLD = "chop_force"
+    const val THRESHOLD = "chop_force_v2"
     const val VERBOSE = "verbose"
     const val LAST_CRASH = "last_crash"
 
     fun get(c: Context): SharedPreferences = c.getSharedPreferences("cfg", Context.MODE_PRIVATE)
     fun shake(c: Context) = get(c).getBoolean(SHAKE, true)
-    fun threshold(c: Context) = get(c).getInt(THRESHOLD, 16)
+    fun threshold(c: Context) = get(c).getInt(THRESHOLD, 12)
     fun verbose(c: Context) = get(c).getBoolean(VERBOSE, false)
 }
 

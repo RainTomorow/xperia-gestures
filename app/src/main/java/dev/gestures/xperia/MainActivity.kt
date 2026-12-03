@@ -47,8 +47,8 @@ class MainActivity : Activity() {
         setThrLabel(Prefs.threshold(this))
         root.addView(thrLabel)
         root.addView(SeekBar(this).apply {
-            min = 10
-            max = 40
+            min = 5
+            max = 30
             progress = Prefs.threshold(this@MainActivity)
             setOnSeekBarChangeListener(object : SeekBar.OnSeekBarChangeListener {
                 override fun onProgressChanged(s: SeekBar, v: Int, fromUser: Boolean) = setThrLabel(v)
