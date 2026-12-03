@@ -74,11 +74,12 @@ class GestureService : Service() {
 
     override fun onCreate() {
         super.onCreate()
+        Diag.installCrashHandler(this)
         startAsForeground()
         running = true
 
         sm = getSystemService(SensorManager::class.java)
-        pickSensors()
+        guard("sensors") { pickSensors() }
 
         torch = Torch(this)
         screenOn = getSystemService(PowerManager::class.java).isInteractive
@@ -131,32 +132,61 @@ class GestureService : Service() {
 
     private fun enterMoving() {
         stopSensors()
-        startAccel(accelOff, 1_000_000)
+        if (!startAccel(accelOff, 1_000_000)) {
+            // Vendor wake-up accelerometer refused: fall back to the normal one.
+            accelOff = accelOn
+            startAccel(accelOn, 1_000_000)
+        }
         // Only go back to sleep if the hub can tell us when the phone is still,
         // and something can wake us up again afterwards.
         val s = stationary
-        if (s != null && (movers.isNotEmpty() || tilt != null)) sm.requestTriggerSensor(becameStill, s)
+        if (s != null && (movers.isNotEmpty() || tilt != null)) {
+            val ok = guard("arm stationary") { sm.requestTriggerSensor(becameStill, s) } == true
+            if (!ok) stationary = null
+        }
         if (detector.verbose) Diag.log("motion: moving → accelerometer on")
     }
 
     private fun enterStill() {
         stopSensors()
-        for (m in movers) sm.requestTriggerSensor(becameMoving, m)
-        tilt?.let { sm.registerListener(tiltListener, it, SensorManager.SENSOR_DELAY_NORMAL) }
+        var armed = 0
+        for (m in movers) {
+            if (guard("arm ${m.name}") { sm.requestTriggerSensor(becameMoving, m) } == true) armed++
+        }
+        val t = tilt
+        if (t != null && guard("tilt") { sm.registerListener(tiltListener, t, SensorManager.SENSOR_DELAY_NORMAL) } == true) armed++
+        if (armed == 0) {
+            // Nothing can wake us up again: never switch the accelerometer off.
+            Diag.log("motion: no wake-up trigger works, staying on")
+            stationary = null
+            enterMoving()
+            return
+        }
         if (detector.verbose) Diag.log("motion: still → accelerometer off")
     }
 
-    private fun startAccel(s: Sensor?, latencyUs: Int) {
-        if (s == null) return
+    private fun startAccel(s: Sensor?, latencyUs: Int): Boolean {
+        if (s == null) return false
         detector.reset()
-        sm.registerListener(detector, s, 20_000, latencyUs)
+        val ok = guard("accel ${s.name}") { sm.registerListener(detector, s, 20_000, latencyUs) } == true
+        if (!ok) Diag.log("motion: could not start ${s.name}")
+        return ok
+    }
+
+    private inline fun <T> guard(what: String, block: () -> T): T? = try {
+        block()
+    } catch (e: Exception) {
+        Diag.log("error ($what): $e")
+        null
     }
 
     private fun stopSensors() {
-        sm.unregisterListener(detector)
-        sm.unregisterListener(tiltListener)
-        stationary?.let { sm.cancelTriggerSensor(becameStill, it) }
-        for (m in movers) sm.cancelTriggerSensor(becameMoving, m)
+        guard("stop") {
+            sm.unregisterListener(detector)
+            sm.unregisterListener(tiltListener)
+            stationary?.let { sm.cancelTriggerSensor(becameStill, it) }
+            for (m in movers) sm.cancelTriggerSensor(becameMoving, m)
+        }
     }
 
     private fun onShake() {

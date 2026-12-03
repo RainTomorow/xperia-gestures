@@ -29,6 +29,7 @@ class MainActivity : Activity() {
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
+        Diag.installCrashHandler(this)
         GestureService.start(this)
 
         val pad = (16 * resources.displayMetrics.density).toInt()
@@ -75,7 +76,11 @@ class MainActivity : Activity() {
         root.addView(switch("Log every shake peak (for tuning)", Prefs.VERBOSE, false))
         val row = LinearLayout(this)
         row.addView(button("Refresh log") { refresh() })
-        row.addView(button("Clear log") { Diag.clear(); refresh() })
+        row.addView(button("Clear log") {
+            Diag.clear()
+            Prefs.get(this).edit().remove(Prefs.LAST_CRASH).apply()
+            refresh()
+        })
         root.addView(row)
         log = TextView(this).apply {
             typeface = Typeface.MONOSPACE
@@ -105,6 +110,9 @@ class MainActivity : Activity() {
         status.text = buildString {
             append("Service: ").append(if (GestureService.running) "running ✓" else "NOT running ✗").append('\n')
             append("Battery unrestricted: ").append(if (batteryOk) "yes ✓" else "no ✗ (may get killed)")
+            Prefs.get(this@MainActivity).getString(Prefs.LAST_CRASH, null)?.let {
+                append("\n\nLAST CRASH (send me this):\n").append(it)
+            }
         }
         log.text = Diag.dump()
     }

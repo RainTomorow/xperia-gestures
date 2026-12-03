@@ -10,12 +10,13 @@ import java.util.Locale
 
 object Prefs {
     const val SHAKE = "shake"
-    const val THRESHOLD = "threshold"
+    const val THRESHOLD = "chop_force"
     const val VERBOSE = "verbose"
+    const val LAST_CRASH = "last_crash"
 
     fun get(c: Context): SharedPreferences = c.getSharedPreferences("cfg", Context.MODE_PRIVATE)
     fun shake(c: Context) = get(c).getBoolean(SHAKE, true)
-    fun threshold(c: Context) = get(c).getInt(THRESHOLD, 18)
+    fun threshold(c: Context) = get(c).getInt(THRESHOLD, 16)
     fun verbose(c: Context) = get(c).getBoolean(VERBOSE, false)
 }
 
@@ -35,6 +36,26 @@ object Diag {
 
     @Synchronized
     fun clear() = lines.clear()
+
+    private var crashHandlerInstalled = false
+
+    /** Saves the stack trace of a crash so the app can show it on the next start. */
+    @Synchronized
+    fun installCrashHandler(c: Context) {
+        if (crashHandlerInstalled) return
+        crashHandlerInstalled = true
+        val app = c.applicationContext
+        val previous = Thread.getDefaultUncaughtExceptionHandler()
+        Thread.setDefaultUncaughtExceptionHandler { thread, e ->
+            try {
+                val trace = android.util.Log.getStackTraceString(e).take(1500)
+                Prefs.get(app).edit()
+                    .putString(Prefs.LAST_CRASH, fmt.format(Date()) + "\n" + trace).commit()
+            } catch (_: Throwable) {
+            }
+            previous?.uncaughtException(thread, e)
+        }
+    }
 }
 
 object Actions {
